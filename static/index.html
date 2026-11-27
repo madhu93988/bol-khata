@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bol Khata</title>
+<style>
+  :root { --paper:#FBFBF6; --line:#D6DDEB; --ink:#1F2A5C; --margin:#C8323C; --mic:#F2A900; --muted:#5B6485; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Noto Sans Telugu","Noto Sans Devanagari",system-ui,sans-serif; color:var(--ink);
+         background: repeating-linear-gradient(var(--paper) 0 31px, var(--line) 31px 32px); min-height:100vh; }
+  main { max-width:520px; margin:0 auto; padding:20px 16px 40px 28px; border-left:2px solid var(--margin); min-height:100vh; background:rgba(251,251,246,.55); }
+  h1 { font-size:2rem; margin:0; } .sub { color:var(--muted); margin:2px 0 14px; }
+  select { font-size:1.05rem; padding:8px; border:1px solid var(--ink); background:var(--paper); color:var(--ink); }
+  #mic { display:block; margin:22px auto 6px; width:150px; height:150px; border-radius:50%; border:4px solid var(--ink);
+         background:var(--mic); font-size:3.2rem; cursor:pointer; }
+  #mic:focus-visible, button:focus-visible, input:focus-visible { outline:3px solid var(--margin); outline-offset:3px; }
+  #mic.on { background:var(--margin); color:#fff; }
+  #hint { text-align:center; font-size:1.2rem; margin:0 0 14px; }
+  #heard, #reply { min-height:2.6em; font-size:1.15rem; margin:6px 0; }
+  #heard { color:var(--muted); } #reply { font-weight:600; }
+  #card { display:none; border:2px solid var(--ink); background:var(--paper); padding:12px; margin:10px 0; font-size:1.2rem; }
+  #card button { font-size:1.2rem; padding:10px 22px; margin:8px 8px 0 0; border:2px solid var(--ink); background:var(--paper); cursor:pointer; }
+  #card .yes { background:var(--ink); color:#fff; }
+  .typed { display:flex; gap:6px; margin:10px 0; } .typed input { flex:1; font-size:1.05rem; padding:8px; border:1px solid var(--ink); }
+  .typed button { font-size:1.05rem; padding:8px 14px; border:1px solid var(--ink); background:var(--paper); cursor:pointer; }
+  .total { font-size:1.5rem; margin:18px 0 4px; }
+  table { width:100%; border-collapse:collapse; font-size:1.05rem; } td { padding:6px 4px; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; } .credit { color:var(--margin); font-weight:600; }
+  #note { color:var(--muted); font-size:.95rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bol Khata</h1>
+  <p class="sub">Speak. Your shop notebook writes itself.</p>
+  <label>Language <select id="lang">
+    <option value="te-IN" data-k="te">తెలుగు</option>
+    <option value="hi-IN" data-k="hi">हिन्दी</option>
+    <option value="en-IN" data-k="en" selected>English</option></select></label>
+
+  <button id="mic" aria-label="Tap and speak">🎤</button>
+  <p id="hint">Tap and speak</p>
+  <div id="heard"></div>
+  <div id="reply"></div>
+  <div id="card"><div id="cardtext"></div>
+    <button class="yes" id="yes">Yes</button><button id="no">No</button></div>
+
+  <div class="typed"><input id="typed" placeholder="Or type here, e.g. Bhavani took 2 kg rice, 80 rupees, credit">
+    <button id="send">Send</button></div>
+  <p id="note"></p>
+
+  <div class="total">Today's sales: ₹<span id="total">0</span></div>
+  <table id="rows"></table>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let pending = null, proposal = null, retries = 0;
+const lang = () => $("lang").selectedOptions[0].dataset.k;
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+
+if (!Rec) $("note").textContent = "Voice input needs Chrome. You can still type above.";
+
+function speak(text) {
+  $("reply").textContent = text;
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = $("lang").value; speechSynthesis.speak(u);
+}
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+
+async function handle(text) {
+  $("heard").textContent = "Heard: " + text;
+  const r = await post("/api/parse", { text, lang: lang(), pending });
+  if (r.intent === "retry") {
+    retries++;
+    if (retries >= 2) { $("note").textContent = "Still unclear. Please type the entry above."; }
+    return speak(r.speak);
+  }
+  retries = 0;
+  if (r.intent === "ask") { pending = r.pending; return speak(r.speak); }
+  pending = null;
+  if (r.intent === "confirm") { proposal = r.entry; showCard(r.speak); return speak(r.speak); }
+  if (r.intent === "yes" && proposal) return confirmSave(true);
+  if (r.intent === "no" && proposal) return confirmSave(false);
+  if (r.speak) speak(r.speak);
+}
+
+function showCard(t) { $("cardtext").textContent = t; $("card").style.display = "block"; }
+
+async function confirmSave(ok) {
+  $("card").style.display = "none";
+  const e = proposal; proposal = null;
+  if (!ok) return speak({ en: "Okay, not saved.", hi: "Theek hai, save nahi kiya.", te: "Sare, save cheyyaledu." }[lang()]);
+  const r = await post("/api/confirm", { entry: e, lang: lang() });
+  speak(r.speak); load();
+}
+
+function listen() {
+  if (!Rec) return $("typed").focus();
+  rec = new Rec(); rec.lang = $("lang").value; rec.interimResults = false;
+  rec.onstart = () => { $("mic").classList.add("on"); $("hint").textContent = "Listening…"; };
+  rec.onend = () => { $("mic").classList.remove("on"); $("hint").textContent = "Tap and speak"; };
+  rec.onresult = e => handle(e.results[0][0].transcript);
+  rec.onerror = () => speak({ en: "I could not hear clearly. Please say it again.", hi: "Saaf sunai nahi diya. Phir se boliye.", te: "Spashtamga vinabadaledu. Malli cheppandi." }[lang()]);
+  rec.start();
+}
+
+async function load() {
+  const d = await (await fetch("/api/entries")).json();
+  $("total").textContent = d.total;
+  $("rows").innerHTML = d.entries.map(e =>
+    `<tr><td>${e.customer}</td><td>${e.qty} ${e.item}</td><td class="${e.type}">${e.type}</td><td>₹${e.amount}</td></tr>`).join("");
+}
+
+$("mic").onclick = listen;
+$("yes").onclick = () => confirmSave(true);
+$("no").onclick = () => confirmSave(false);
+$("send").onclick = () => { const t = $("typed").value.trim(); if (t) { $("typed").value = ""; handle(t); } };
+$("typed").onkeydown = e => { if (e.key === "Enter") $("send").click(); };
+load();
+</script>
+</body>
+</html>
